@@ -121,6 +121,12 @@ export default function App() {
     load();
   }
 
+  async function saveFuehranlageComment(id, text) {
+    setHorses((prev) => prev.map((h) => (h.id === id ? { ...h, fuehranlage_comment: text } : h)));
+    const { error: err } = await supabase.from("horses").update({ fuehranlage_comment: text }).eq("id", id);
+    if (err) setError("Speichern fehlgeschlagen: " + err.message);
+  }
+
   async function saveComment(id, text) {
     setHorses((prev) => prev.map((h) => (h.id === id ? { ...h, comment: text } : h)));
     const { error: err } = await supabase.from("horses").update({ comment: text }).eq("id", id);
@@ -373,7 +379,11 @@ export default function App() {
       )}
 
       {!loading && mode === "fuehranlage" && (
-        <FuehranlageView horses={horses} onCellClick={(id) => setSelected({ horseId: id })} onSaveComment={saveComment} />
+        <FuehranlageView
+          horses={horses}
+          onCellClick={(id) => setSelected({ horseId: id })}
+          onSaveComment={saveFuehranlageComment}
+        />
       )}
 
       {selected && (
@@ -391,6 +401,7 @@ export default function App() {
           onSetFuehranlage={setFuehranlageStatus}
           onSetFuehranlageActive={setFuehranlageActive}
           onSaveComment={saveComment}
+          onSaveFuehranlageComment={saveFuehranlageComment}
           onMoveHorse={moveHorse}
           onDeleteHorse={deleteHorse}
           onAddHorse={addHorse}
@@ -483,7 +494,7 @@ function FuehranlageCell({ horse, onClick, onSaveComment }) {
       </button>
       <input
         style={styles.inlineCommentInputSmall}
-        defaultValue={horse.comment || ""}
+        defaultValue={horse.fuehranlage_comment || ""}
         placeholder="Kommentar, z. B. Gamaschen"
         onBlur={(e) => onSaveComment(horse.id, e.target.value.trim())}
       />
@@ -557,6 +568,7 @@ function DetailModal({
   onSetFuehranlage,
   onSetFuehranlageActive,
   onSaveComment,
+  onSaveFuehranlageComment,
   onMoveHorse,
   onDeleteHorse,
   onAddHorse,
@@ -566,7 +578,9 @@ function DetailModal({
 
   const [pinDraft, setPinDraft] = useState("");
   const [pinError, setPinError] = useState(null);
-  const [commentDraft, setCommentDraft] = useState(horse?.comment || "");
+  const [commentDraft, setCommentDraft] = useState(
+    mode === "fuehranlage" ? horse?.fuehranlage_comment || "" : horse?.comment || ""
+  );
   const [moveTarget, setMoveTarget] = useState("");
 
   const [newName, setNewName] = useState("");
@@ -733,7 +747,11 @@ function DetailModal({
             style={styles.modalInput}
             value={commentDraft}
             onChange={(e) => setCommentDraft(e.target.value)}
-            onBlur={() => onSaveComment(horse.id, commentDraft.trim())}
+            onBlur={() =>
+              mode === "fuehranlage"
+                ? onSaveFuehranlageComment(horse.id, commentDraft.trim())
+                : onSaveComment(horse.id, commentDraft.trim())
+            }
             placeholder="Platz für Kommentar, falls nötig"
           />
 
