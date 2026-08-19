@@ -530,43 +530,34 @@ function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment }) {
         {timeGroups.length > 0 && (
           <>
             <div style={styles.sectionHeading}>Paddocks</div>
-            {timeGroups.map((tg, ti) => {
-              const pairs = [];
-              for (let i = 0; i < tg.paddocks.length; i += 2) pairs.push(tg.paddocks.slice(i, i + 2));
-              return (
-                <div key={ti}>
-                  <div style={styles.timeHeading}>{tg.title}</div>
-                  {pairs.map((pair, pi) => (
-                    <div key={pi} style={styles.rowWrap}>
-                      {pair.map((dp) => (
-                        <div key={dp.id} style={styles.dayPaddockBox}>
-                          <div style={styles.dayPaddockLabel}>Paddock {dp.paddock_number}</div>
-                          <div style={styles.slotsWrap}>
-                            {Array.from({ length: dp.capacity }, (_, i) => {
-                              const h = (horsesByDayPaddock[dp.id] || {})[i];
-                              return h ? (
-                                <FuehranlageCell
-                                  key={h.id}
-                                  horse={h}
-                                  onClick={() => onCellClick(h.id)}
-                                  onSaveComment={onSaveComment}
-                                  isPaddock
-                                />
-                              ) : (
-                                <div key={i} style={styles.emptyDayPaddockSlot}>
-                                  frei
-                                </div>
-                              );
-                            })}
+            {timeGroups.map((tg, ti) => (
+              <div key={ti}>
+                <div style={styles.timeHeading}>{tg.title}</div>
+                {tg.paddocks.map((dp) => (
+                  <div key={dp.id} style={styles.dayPaddockBox}>
+                    <div style={styles.dayPaddockLabel}>Paddock {dp.paddock_number}</div>
+                    <div style={styles.slotsWrap}>
+                      {Array.from({ length: dp.capacity }, (_, i) => {
+                        const h = (horsesByDayPaddock[dp.id] || {})[i];
+                        return h ? (
+                          <FuehranlageCell
+                            key={h.id}
+                            horse={h}
+                            onClick={() => onCellClick(h.id)}
+                            onSaveComment={onSaveComment}
+                            isPaddock
+                          />
+                        ) : (
+                          <div key={i} style={styles.emptyDayPaddockSlot}>
+                            frei
                           </div>
-                        </div>
-                      ))}
-                      {pair.length === 1 && <div style={styles.spacerBox} />}
+                        );
+                      })}
                     </div>
-                  ))}
-                </div>
-              );
-            })}
+                  </div>
+                ))}
+              </div>
+            ))}
           </>
         )}
 
@@ -1469,14 +1460,13 @@ const styles = {
     letterSpacing: "0.04em",
   },
   dayPaddockBox: {
-    flex: 1,
-    minWidth: 0,
     background: "#2E3D31",
     border: "1px solid #3E4F41",
-    borderRadius: 8,
-    padding: "6px 6px 5px",
+    borderRadius: 10,
+    padding: "8px 8px 6px",
+    marginBottom: 10,
   },
-  dayPaddockLabel: { fontSize: 10.5, fontWeight: 700, color: "#9CB09E", marginBottom: 4, paddingLeft: 2 },
+  dayPaddockLabel: { fontSize: 12, fontWeight: 700, color: "#9CB09E", marginBottom: 6, paddingLeft: 2 },
   emptyDayPaddockSlot: {
     width: "100%",
     border: "1.5px dashed #4A5D4D",
