@@ -494,13 +494,13 @@ function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment }) {
   });
 
   let lastTimeLabel = null;
-  const paddockRows = [];
+  const timeGroups = [];
   dayPaddocks.forEach((dp) => {
     if (dp.time_label !== lastTimeLabel) {
-      paddockRows.push({ type: "heading", key: "t-" + dp.id, title: dp.time_label });
+      timeGroups.push({ title: dp.time_label, paddocks: [] });
       lastTimeLabel = dp.time_label;
     }
-    paddockRows.push({ type: "paddock", key: dp.id, dp });
+    timeGroups[timeGroups.length - 1].paddocks.push(dp);
   });
 
   return (
@@ -527,34 +527,46 @@ function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment }) {
           </div>
         ))}
 
-        {paddockRows.length > 0 && (
+        {timeGroups.length > 0 && (
           <>
             <div style={styles.sectionHeading}>Paddocks</div>
-            {paddockRows.map((row) =>
-              row.type === "heading" ? (
-                <div key={row.key} style={styles.timeHeading}>
-                  {row.title}
-                </div>
-              ) : (
-                <div key={row.key} style={styles.paddockBox}>
-                  <div style={styles.paddockMeta}>
-                    <span style={styles.paddockNumber}>Paddock {row.dp.paddock_number}</span>
-                  </div>
-                  <div style={styles.slotsWrap}>
-                    {Array.from({ length: row.dp.capacity }, (_, i) => {
-                      const h = (horsesByDayPaddock[row.dp.id] || {})[i];
-                      return h ? (
-                        <FuehranlageCell key={h.id} horse={h} onClick={() => onCellClick(h.id)} onSaveComment={onSaveComment} isPaddock />
-                      ) : (
-                        <div key={i} style={styles.emptyDayPaddockSlot}>
-                          frei
+            {timeGroups.map((tg, ti) => {
+              const pairs = [];
+              for (let i = 0; i < tg.paddocks.length; i += 2) pairs.push(tg.paddocks.slice(i, i + 2));
+              return (
+                <div key={ti}>
+                  <div style={styles.timeHeading}>{tg.title}</div>
+                  {pairs.map((pair, pi) => (
+                    <div key={pi} style={styles.rowWrap}>
+                      {pair.map((dp) => (
+                        <div key={dp.id} style={styles.dayPaddockBox}>
+                          <div style={styles.dayPaddockLabel}>Paddock {dp.paddock_number}</div>
+                          <div style={styles.slotsWrap}>
+                            {Array.from({ length: dp.capacity }, (_, i) => {
+                              const h = (horsesByDayPaddock[dp.id] || {})[i];
+                              return h ? (
+                                <FuehranlageCell
+                                  key={h.id}
+                                  horse={h}
+                                  onClick={() => onCellClick(h.id)}
+                                  onSaveComment={onSaveComment}
+                                  isPaddock
+                                />
+                              ) : (
+                                <div key={i} style={styles.emptyDayPaddockSlot}>
+                                  frei
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
-                      );
-                    })}
-                  </div>
+                      ))}
+                      {pair.length === 1 && <div style={styles.spacerBox} />}
+                    </div>
+                  ))}
                 </div>
-              )
-            )}
+              );
+            })}
           </>
         )}
 
@@ -1456,13 +1468,22 @@ const styles = {
     textTransform: "uppercase",
     letterSpacing: "0.04em",
   },
+  dayPaddockBox: {
+    flex: 1,
+    minWidth: 0,
+    background: "#2E3D31",
+    border: "1px solid #3E4F41",
+    borderRadius: 8,
+    padding: "6px 6px 5px",
+  },
+  dayPaddockLabel: { fontSize: 10.5, fontWeight: 700, color: "#9CB09E", marginBottom: 4, paddingLeft: 2 },
   emptyDayPaddockSlot: {
     width: "100%",
     border: "1.5px dashed #4A5D4D",
     borderRadius: 7,
-    padding: "8px 9px",
+    padding: "6px 8px",
     color: "#7C8C7E",
-    fontSize: 11.5,
+    fontSize: 11,
   },
   paddockMeta: { display: "flex", alignItems: "center", gap: 6, marginBottom: 6, paddingLeft: 2 },
   paddockNumber: { fontSize: 16, fontWeight: 800, color: "#EFE8D8" },
