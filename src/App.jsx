@@ -25,6 +25,7 @@ const BUCKET = {
 export default function App() {
   const [paddocks, setPaddocks] = useState([]);
   const [horses, setHorses] = useState([]);
+  const [dayPaddocks, setDayPaddocks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [lastRefreshed, setLastRefreshed] = useState(null);
@@ -43,10 +44,11 @@ export default function App() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [{ data: p, error: pErr }, { data: h, error: hErr }, { data: s }] = await Promise.all([
+    const [{ data: p, error: pErr }, { data: h, error: hErr }, { data: s }, { data: dp }] = await Promise.all([
       supabase.from("paddocks").select("*").order("order_index", { ascending: true }),
       supabase.from("horses").select("*"),
       supabase.from("app_settings").select("*").eq("id", 1).single(),
+      supabase.from("day_paddocks").select("*").order("time_order", { ascending: true }).order("paddock_order", { ascending: true }),
     ]);
     if (pErr || hErr) {
       setError("Laden fehlgeschlagen: " + (pErr?.message || hErr?.message));
@@ -55,6 +57,7 @@ export default function App() {
       setHorses(h || []);
       setAdminPinValue(s?.admin_pin || null);
       setMode(s?.mode || "weide");
+      setDayPaddocks(dp || []);
       setError(null);
     }
     setLoading(false);
@@ -71,6 +74,7 @@ export default function App() {
       .on("postgres_changes", { event: "*", schema: "public", table: "horses" }, load)
       .on("postgres_changes", { event: "*", schema: "public", table: "paddocks" }, load)
       .on("postgres_changes", { event: "*", schema: "public", table: "app_settings" }, load)
+      .on("postgres_changes", { event: "*", schema: "public", table: "day_paddocks" }, load)
       .subscribe();
     return () => supabase.removeChannel(channel);
   }, [load]);
@@ -109,8 +113,33 @@ export default function App() {
   }
 
   async function setFuehranlageStatus(id, val) {
-    setHorses((prev) => prev.map((h) => (h.id === id ? { ...h, fuehranlage_status: val } : h)));
-    const { error: err } = await supabase.from("horses").update({ fuehranlage_status: val }).eq("id", id);
+    const patch = { fuehranlage_status: val, day_paddock_id: null, day_paddock_slot: 0 };
+    setHorses((prev) => prev.map((h) => (h.id === id ? { ...h, ...patch } : h)));
+    const { error: err } = await supabase.from("horses").update(patch).eq("id", id);
+    if (err) setError("Speichern fehlgeschlagen: " + err.message);
+  }
+
+  function freeSlotInDayPaddock(dayPaddockId, excludeHorseId) {
+    const dp = dayPaddocks.find((d) => d.id === dayPaddockId);
+    if (!dp) return null;
+    const occupied = horses.filter((h) => h.day_paddock_id === dayPaddockId && h.id !== excludeHorseId).length;
+    return occupied < dp.capacity ? occupied : null;
+  }
+
+  async function setHorseDayPaddock(id, dayPaddockId) {
+    let patch;
+    if (!dayPaddockId) {
+      patch = { day_paddock_id: null, day_paddock_slot: 0 };
+    } else {
+      const slot = freeSlotInDayPaddock(dayPaddockId, id);
+      if (slot === null) {
+        setError("Dieser Paddock-Platz ist bereits voll.");
+        return;
+      }
+      patch = { day_paddock_id: dayPaddockId, day_paddock_slot: slot, fuehranlage_status: "nein" };
+    }
+    setHorses((prev) => prev.map((h) => (h.id === id ? { ...h, ...patch } : h)));
+    const { error: err } = await supabase.from("horses").update(patch).eq("id", id);
     if (err) setError("Speichern fehlgeschlagen: " + err.message);
   }
 
@@ -152,7 +181,19 @@ export default function App() {
     load();
   }
 
-  async function addHorse({ name, owner, pin, paddockId, slotIndex }) {
+  async function addHorse({ name, owner, pin, paddockId, slotIndex, fuehranlageDestination, dayPaddockId }) {
+    let fuehranlage_status = "nein";
+    let day_paddock_id = null;
+    let day_paddock_slot = 0;
+    if (fuehranlageDestination === "fuehranlage") {
+      fuehranlage_status = "ja";
+    } else if (fuehranlageDestination === "paddock" && dayPaddockId) {
+      const slot = freeSlotInDayPaddock(dayPaddockId, null);
+      if (slot !== null) {
+        day_paddock_id = dayPaddockId;
+        day_paddock_slot = slot;
+      }
+    }
     const { data, error: err } = await supabase
       .from("horses")
       .insert({
@@ -163,6 +204,9 @@ export default function App() {
         comment: "",
         paddock_id: paddockId || null,
         slot_index: slotIndex,
+        fuehranlage_status,
+        day_paddock_id,
+        day_paddock_slot,
         updated_at: new Date().toISOString(),
       })
       .select()
@@ -312,12 +356,14 @@ export default function App() {
         <AdminPanel
           paddocks={paddocks}
           horses={horses}
+          dayPaddocks={dayPaddocks}
           adminPinValue={adminPinValue}
           mode={mode}
           onReload={load}
           setError={setError}
           onAddNewHorse={() => setSelected({ newForPaddock: null, slot: 0 })}
           onDeleteHorseFully={deleteHorse}
+          onOpenHorse={(id) => setSelected({ horseId: id })}
         />
       )}
 
@@ -381,6 +427,7 @@ export default function App() {
       {!loading && mode === "fuehranlage" && (
         <FuehranlageView
           horses={horses}
+          dayPaddocks={dayPaddocks}
           onCellClick={(id) => setSelected({ horseId: id })}
           onSaveComment={saveFuehranlageComment}
         />
@@ -391,15 +438,18 @@ export default function App() {
           selected={selected}
           horses={horses}
           paddocks={paddocks}
+          dayPaddocks={dayPaddocks}
           adminUnlocked={adminUnlocked}
           unlockedIds={unlockedIds}
           setUnlockedIds={setUnlockedIds}
           freeSlotIn={freeSlotIn}
+          freeSlotInDayPaddock={freeSlotInDayPaddock}
           mode={mode}
           onClose={() => setSelected(null)}
           onSetStatus={setStatus}
           onSetFuehranlage={setFuehranlageStatus}
           onSetFuehranlageActive={setFuehranlageActive}
+          onSetDayPaddock={setHorseDayPaddock}
           onSaveComment={saveComment}
           onSaveFuehranlageComment={saveFuehranlageComment}
           onMoveHorse={moveHorse}
@@ -417,7 +467,7 @@ export default function App() {
   );
 }
 
-function FuehranlageView({ horses, onCellClick, onSaveComment }) {
+function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment }) {
   const activeHorses = horses.filter((h) => h.fuehranlage_active !== false);
   const sorted = [...activeHorses].sort((a, b) => {
     const ao = a.fuehranlage_order ?? 9999;
@@ -426,8 +476,9 @@ function FuehranlageView({ horses, onCellClick, onSaveComment }) {
     return a.name.localeCompare(b.name, "de");
   });
 
-  const jaHorses = sorted.filter((h) => h.fuehranlage_status === "ja");
-  const neinHorses = sorted.filter((h) => h.fuehranlage_status !== "ja");
+  const jaHorses = sorted.filter((h) => h.fuehranlage_status === "ja" && !h.day_paddock_id);
+  const paddockHorses = sorted.filter((h) => h.day_paddock_id);
+  const neitherHorses = sorted.filter((h) => h.fuehranlage_status !== "ja" && !h.day_paddock_id);
 
   // Feste Vierer-Plätze, immer nachgefüllt: sobald ein Pferd auf "nein"
   // steht, rutscht das nächste Pferd in der Reihenfolge nach.
@@ -436,12 +487,29 @@ function FuehranlageView({ horses, onCellClick, onSaveComment }) {
     groups.push(jaHorses.slice(i, i + 4));
   }
 
+  const horsesByDayPaddock = {};
+  paddockHorses.forEach((h) => {
+    if (!horsesByDayPaddock[h.day_paddock_id]) horsesByDayPaddock[h.day_paddock_id] = {};
+    horsesByDayPaddock[h.day_paddock_id][h.day_paddock_slot] = h;
+  });
+
+  let lastTimeLabel = null;
+  const paddockRows = [];
+  dayPaddocks.forEach((dp) => {
+    if (dp.time_label !== lastTimeLabel) {
+      paddockRows.push({ type: "heading", key: "t-" + dp.id, title: dp.time_label });
+      lastTimeLabel = dp.time_label;
+    }
+    paddockRows.push({ type: "paddock", key: dp.id, dp });
+  });
+
   return (
     <>
       <div style={styles.filterBar}>
-        <span style={{ ...styles.chip, borderColor: "#4F7A3A", color: "#B7DFA3" }}>Ja · {jaHorses.length}</span>
+        <span style={{ ...styles.chip, borderColor: "#4F7A3A", color: "#B7DFA3" }}>Führanlage · {jaHorses.length}</span>
+        <span style={{ ...styles.chip, borderColor: "#5B7FB5", color: "#B7CCE9" }}>Paddock · {paddockHorses.length}</span>
         <span style={{ ...styles.chip, borderColor: "#A5453D", color: "#E9B9B4" }}>
-          Nein · {neinHorses.length}
+          Nicht eingeteilt · {neitherHorses.length}
         </span>
       </div>
 
@@ -459,12 +527,43 @@ function FuehranlageView({ horses, onCellClick, onSaveComment }) {
           </div>
         ))}
 
-        {neinHorses.length > 0 && (
+        {paddockRows.length > 0 && (
           <>
-            <div style={styles.sectionHeading}>Führanlage nein</div>
+            <div style={styles.sectionHeading}>Paddocks</div>
+            {paddockRows.map((row) =>
+              row.type === "heading" ? (
+                <div key={row.key} style={styles.timeHeading}>
+                  {row.title}
+                </div>
+              ) : (
+                <div key={row.key} style={styles.paddockBox}>
+                  <div style={styles.paddockMeta}>
+                    <span style={styles.paddockNumber}>Paddock {row.dp.paddock_number}</span>
+                  </div>
+                  <div style={styles.slotsWrap}>
+                    {Array.from({ length: row.dp.capacity }, (_, i) => {
+                      const h = (horsesByDayPaddock[row.dp.id] || {})[i];
+                      return h ? (
+                        <FuehranlageCell key={h.id} horse={h} onClick={() => onCellClick(h.id)} onSaveComment={onSaveComment} isPaddock />
+                      ) : (
+                        <div key={i} style={styles.emptyDayPaddockSlot}>
+                          frei
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )
+            )}
+          </>
+        )}
+
+        {neitherHorses.length > 0 && (
+          <>
+            <div style={styles.sectionHeading}>Nicht eingeteilt</div>
             <div style={styles.paddockBox}>
               <div style={styles.slotsWrap}>
-                {neinHorses.map((h) => (
+                {neitherHorses.map((h) => (
                   <FuehranlageCell key={h.id} horse={h} onClick={() => onCellClick(h.id)} onSaveComment={onSaveComment} />
                 ))}
               </div>
@@ -476,21 +575,21 @@ function FuehranlageView({ horses, onCellClick, onSaveComment }) {
   );
 }
 
-function FuehranlageCell({ horse, onClick, onSaveComment }) {
+function FuehranlageCell({ horse, onClick, onSaveComment, isPaddock }) {
   const ja = horse.fuehranlage_status === "ja";
-  const border = ja ? "#4F7A3A" : "#A5453D";
-  const textColor = ja ? "#2C4620" : "#6E241E";
+  const bg = isPaddock ? "#C7D9F0" : ja ? "#B7DFA3" : "#E9B9B4";
+  const border = isPaddock ? "#5B7FB5" : ja ? "#4F7A3A" : "#A5453D";
+  const textColor = isPaddock ? "#243A5E" : ja ? "#2C4620" : "#6E241E";
+  const label = isPaddock ? "Paddock" : ja ? "Führanlage ja" : "Führanlage nein";
   return (
-    <div style={{ ...styles.fuehranlageCell, background: ja ? "#B7DFA3" : "#E9B9B4", borderColor: border }}>
+    <div style={{ ...styles.fuehranlageCell, background: bg, borderColor: border }}>
       <button className="cell" onClick={onClick} style={styles.fuehranlageClickArea}>
         <div style={styles.lockCornerSmall}>🔒</div>
         <div style={styles.fuehranlageRow}>
           <span style={{ ...styles.fuehranlageName, color: textColor }}>{horse.name}</span>
           <span style={styles.fuehranlageOwner}>{horse.owner}</span>
         </div>
-        <div style={{ ...styles.fuehranlageStatusSmall, color: textColor }}>
-          {ja ? "Führanlage ja" : "Führanlage nein"}
-        </div>
+        <div style={{ ...styles.fuehranlageStatusSmall, color: textColor }}>{label}</div>
       </button>
       <input
         style={styles.inlineCommentInputSmall}
@@ -558,15 +657,18 @@ function DetailModal({
   selected,
   horses,
   paddocks,
+  dayPaddocks,
   adminUnlocked,
   unlockedIds,
   setUnlockedIds,
   freeSlotIn,
+  freeSlotInDayPaddock,
   mode,
   onClose,
   onSetStatus,
   onSetFuehranlage,
   onSetFuehranlageActive,
+  onSetDayPaddock,
   onSaveComment,
   onSaveFuehranlageComment,
   onMoveHorse,
@@ -582,10 +684,13 @@ function DetailModal({
     mode === "fuehranlage" ? horse?.fuehranlage_comment || "" : horse?.comment || ""
   );
   const [moveTarget, setMoveTarget] = useState("");
+  const [dayPaddockTarget, setDayPaddockTarget] = useState("");
 
   const [newName, setNewName] = useState("");
   const [newOwner, setNewOwner] = useState("");
   const [newPin, setNewPin] = useState("");
+  const [newDestination, setNewDestination] = useState("keins");
+  const [newDayPaddockId, setNewDayPaddockId] = useState("");
 
   const unlocked = adminUnlocked || (horse && unlockedIds.has(horse.id));
 
@@ -608,6 +713,52 @@ function DetailModal({
         <input style={styles.modalInput} value={newOwner} onChange={(e) => setNewOwner(e.target.value)} />
         <label style={styles.modalLabel}>Code (zum späteren Ändern nötig)</label>
         <input style={styles.modalInput} value={newPin} onChange={(e) => setNewPin(e.target.value)} />
+
+        <label style={styles.modalLabel}>Ziel (Führanlage/Paddock)</label>
+        <div style={styles.statusGrid}>
+          <button
+            style={{ ...styles.statusBtn, ...(newDestination === "fuehranlage" ? styles.statusBtnActive : {}) }}
+            onClick={() => setNewDestination("fuehranlage")}
+          >
+            Führanlage
+          </button>
+          <button
+            style={{ ...styles.statusBtn, ...(newDestination === "paddock" ? styles.statusBtnActive : {}) }}
+            onClick={() => setNewDestination("paddock")}
+          >
+            Paddock
+          </button>
+        </div>
+        <button
+          style={{
+            ...styles.modalSecondaryBtn,
+            marginTop: 6,
+            width: "100%",
+            ...(newDestination === "keins" ? styles.statusBtnActive : {}),
+          }}
+          onClick={() => setNewDestination("keins")}
+        >
+          Keins von beidem
+        </button>
+
+        {newDestination === "paddock" && (
+          <select
+            style={{ ...styles.modalInput, marginTop: 8 }}
+            value={newDayPaddockId}
+            onChange={(e) => setNewDayPaddockId(e.target.value)}
+          >
+            <option value="">– Paddock wählen –</option>
+            {dayPaddocks.map((dp) => {
+              const free = freeSlotInDayPaddock(dp.id, null) !== null;
+              return (
+                <option key={dp.id} value={dp.id} disabled={!free}>
+                  {dp.time_label} · Paddock {dp.paddock_number} {!free ? "(voll)" : ""}
+                </option>
+              );
+            })}
+          </select>
+        )}
+
         <button
           style={styles.modalPrimaryBtn}
           onClick={() =>
@@ -619,6 +770,8 @@ function DetailModal({
               pin: newPin.trim(),
               paddockId: selected.newForPaddock,
               slotIndex: selected.slot,
+              fuehranlageDestination: newDestination,
+              dayPaddockId: newDayPaddockId || null,
             })
           }
         >
@@ -640,7 +793,21 @@ function DetailModal({
       <div style={styles.modalStatusLabel}>
         {mode === "fuehranlage" ? (
           <>
-            Führanlage: <strong>{horse.fuehranlage_status === "ja" ? "Ja" : "Nein"}</strong>
+            {horse.day_paddock_id ? (
+              <>
+                Paddock:{" "}
+                <strong>
+                  {(() => {
+                    const dp = dayPaddocks.find((d) => d.id === horse.day_paddock_id);
+                    return dp ? `${dp.time_label} · Paddock ${dp.paddock_number}` : "zugewiesen";
+                  })()}
+                </strong>
+              </>
+            ) : (
+              <>
+                Führanlage: <strong>{horse.fuehranlage_status === "ja" ? "Ja" : "Nein"}</strong>
+              </>
+            )}
           </>
         ) : (
           <>
@@ -680,7 +847,7 @@ function DetailModal({
                   onClick={() => onSetFuehranlage(horse.id, "ja")}
                   style={{
                     ...styles.statusBtn,
-                    ...(horse.fuehranlage_status === "ja"
+                    ...(horse.fuehranlage_status === "ja" && !horse.day_paddock_id
                       ? { background: "#4F7A3A", color: "#fff", borderColor: "#4F7A3A" }
                       : {}),
                   }}
@@ -691,14 +858,54 @@ function DetailModal({
                   onClick={() => onSetFuehranlage(horse.id, "nein")}
                   style={{
                     ...styles.statusBtn,
-                    ...(horse.fuehranlage_status !== "ja"
+                    ...(horse.fuehranlage_status !== "ja" && !horse.day_paddock_id
                       ? { background: "#A5453D", color: "#fff", borderColor: "#A5453D" }
                       : {}),
                   }}
                 >
-                  Führanlage nein
+                  Weder noch
                 </button>
               </div>
+
+              <label style={styles.modalLabel}>Paddock</label>
+              {horse.day_paddock_id ? (
+                <div style={styles.moveRow}>
+                  <div style={{ ...styles.modalInput, flex: 1, background: "#EFEAE0" }}>
+                    {(() => {
+                      const dp = dayPaddocks.find((d) => d.id === horse.day_paddock_id);
+                      return dp ? `${dp.time_label} · Paddock ${dp.paddock_number}` : "zugewiesen";
+                    })()}
+                  </div>
+                  <button style={styles.modalSecondaryBtn} onClick={() => onSetDayPaddock(horse.id, null)}>
+                    Entfernen
+                  </button>
+                </div>
+              ) : (
+                <div style={styles.moveRow}>
+                  <select
+                    style={styles.modalInput}
+                    value={dayPaddockTarget}
+                    onChange={(e) => setDayPaddockTarget(e.target.value)}
+                  >
+                    <option value="">– Paddock wählen –</option>
+                    {dayPaddocks.map((dp) => {
+                      const free = freeSlotInDayPaddock(dp.id, horse.id) !== null;
+                      return (
+                        <option key={dp.id} value={dp.id} disabled={!free}>
+                          {dp.time_label} · Paddock {dp.paddock_number} {!free ? "(voll)" : ""}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <button
+                    style={styles.modalSecondaryBtn}
+                    onClick={() => dayPaddockTarget && onSetDayPaddock(horse.id, dayPaddockTarget)}
+                  >
+                    Zuweisen
+                  </button>
+                </div>
+              )}
+
               <div style={styles.modalTimestamp}>
                 Weide-Status bleibt im Hintergrund erhalten ({STATUS[horse.status].label}).
               </div>
@@ -797,16 +1004,58 @@ function ModalShell({ title, onClose, children }) {
   );
 }
 
-function AdminPanel({ paddocks, horses, adminPinValue, mode, onReload, setError, onAddNewHorse, onDeleteHorseFully }) {
+function AdminPanel({
+  paddocks,
+  horses,
+  dayPaddocks,
+  adminPinValue,
+  mode,
+  onReload,
+  setError,
+  onAddNewHorse,
+  onDeleteHorseFully,
+  onOpenHorse,
+}) {
   const [newNumber, setNewNumber] = useState("");
   const [newSeason, setNewSeason] = useState("S");
   const [newSlots, setNewSlots] = useState(2);
   const [newColumn, setNewColumn] = useState("left");
   const [newAdminPin, setNewAdminPin] = useState(adminPinValue || "");
+  const [newTimeLabel, setNewTimeLabel] = useState("");
+  const [newPaddockNumber, setNewPaddockNumber] = useState("");
 
   async function setGlobalMode(newMode) {
     const { error: err } = await supabase.from("app_settings").update({ mode: newMode }).eq("id", 1);
     if (err) setError("Modus ändern fehlgeschlagen: " + err.message);
+    onReload();
+  }
+
+  async function addDayPaddock() {
+    if (!newTimeLabel.trim() || !newPaddockNumber) return;
+    const existingForTime = dayPaddocks.filter((d) => d.time_label === newTimeLabel.trim());
+    const timeOrder = existingForTime[0]?.time_order ?? dayPaddocks.reduce((m, d) => Math.max(m, d.time_order), 0) + 1;
+    const paddockOrder = existingForTime.reduce((m, d) => Math.max(m, d.paddock_order), 0) + 1;
+    const { error: err } = await supabase.from("day_paddocks").insert({
+      time_label: newTimeLabel.trim(),
+      time_order: timeOrder,
+      paddock_number: Number(newPaddockNumber),
+      paddock_order: paddockOrder,
+      capacity: 2,
+    });
+    if (err) setError("Paddock anlegen fehlgeschlagen: " + err.message);
+    setNewPaddockNumber("");
+    onReload();
+  }
+
+  async function updateDayPaddockField(id, field, value) {
+    const { error: err } = await supabase.from("day_paddocks").update({ [field]: value }).eq("id", id);
+    if (err) setError("Speichern fehlgeschlagen: " + err.message);
+    onReload();
+  }
+
+  async function deleteDayPaddock(id) {
+    const { error: err } = await supabase.from("day_paddocks").delete().eq("id", id);
+    if (err) setError("Löschen fehlgeschlagen: " + err.message);
     onReload();
   }
 
@@ -964,14 +1213,64 @@ function AdminPanel({ paddocks, horses, adminPinValue, mode, onReload, setError,
                 <span style={styles.adminOrderLabel}>
                   {h.name} ({h.owner})
                 </span>
-                <button style={styles.modalSecondaryBtn} onClick={() => setFuehranlageActive(h.id, true)}>
+                <button
+                  style={styles.modalSecondaryBtn}
+                  onClick={() => {
+                    setFuehranlageActive(h.id, true);
+                    onOpenHorse(h.id);
+                  }}
+                >
                   + Wieder aufnehmen
+                </button>
+                <button style={styles.adminDeleteBtn} title="Pferd komplett löschen" onClick={() => onDeleteHorseFully(h.id)}>
+                  🗑
                 </button>
               </div>
             ))}
           </div>
         </>
       )}
+
+      <div style={styles.adminPanelTitle}>Paddocks verwalten</div>
+      <div style={styles.adminHint}>Zeiten und Paddock-Anzahl für die Führanlagen-Ansicht. Je Feld 2 Plätze.</div>
+      <div style={styles.adminPaddockList}>
+        {dayPaddocks.map((dp) => (
+          <div key={dp.id} style={styles.adminPaddockRow}>
+            <input
+              style={{ ...styles.adminMiniInput, width: 90 }}
+              defaultValue={dp.time_label}
+              onBlur={(e) => updateDayPaddockField(dp.id, "time_label", e.target.value)}
+            />
+            <input
+              style={{ ...styles.adminMiniInput, width: 40 }}
+              type="number"
+              defaultValue={dp.paddock_number}
+              onBlur={(e) => updateDayPaddockField(dp.id, "paddock_number", Number(e.target.value))}
+            />
+            <button style={styles.adminDeleteBtn} onClick={() => deleteDayPaddock(dp.id)}>
+              🗑
+            </button>
+          </div>
+        ))}
+      </div>
+      <div style={styles.adminAddRow}>
+        <input
+          style={{ ...styles.adminMiniInput, width: 90 }}
+          placeholder="Zeit, z. B. 7:30–9:00"
+          value={newTimeLabel}
+          onChange={(e) => setNewTimeLabel(e.target.value)}
+        />
+        <input
+          style={{ ...styles.adminMiniInput, width: 50 }}
+          type="number"
+          placeholder="Nr."
+          value={newPaddockNumber}
+          onChange={(e) => setNewPaddockNumber(e.target.value)}
+        />
+        <button style={styles.modalSecondaryBtn} onClick={addDayPaddock}>
+          + Paddock
+        </button>
+      </div>
 
       <div style={styles.adminPanelTitle}>Weiden verwalten</div>
       <div style={styles.adminPaddockList}>
@@ -1147,6 +1446,24 @@ const styles = {
     marginBottom: 2,
   },
   paddockBox: { flex: 1, minWidth: 0, background: "#2E3D31", border: "1px solid #3E4F41", borderRadius: 10, padding: "8px 8px 6px" },
+  timeHeading: {
+    fontSize: 11.5,
+    fontWeight: 700,
+    color: "#9CB09E",
+    marginTop: 8,
+    marginBottom: 2,
+    paddingLeft: 2,
+    textTransform: "uppercase",
+    letterSpacing: "0.04em",
+  },
+  emptyDayPaddockSlot: {
+    width: "100%",
+    border: "1.5px dashed #4A5D4D",
+    borderRadius: 7,
+    padding: "8px 9px",
+    color: "#7C8C7E",
+    fontSize: 11.5,
+  },
   paddockMeta: { display: "flex", alignItems: "center", gap: 6, marginBottom: 6, paddingLeft: 2 },
   paddockNumber: { fontSize: 16, fontWeight: 800, color: "#EFE8D8" },
   seasonBadge: { fontSize: 9.5, fontWeight: 700, color: "#26332A", background: "#9CB09E", borderRadius: 4, padding: "1px 5px" },
