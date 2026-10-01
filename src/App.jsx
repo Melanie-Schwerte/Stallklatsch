@@ -22,6 +22,47 @@ const BUCKET = {
   kein: { bg: "#D3CFC3", border: "#847E6E", text: "#4F4A3D", label: "Kein Service" },
 };
 
+// Zeitfenster vereinheitlichen, damit z. B. "7.30-9.00", "7:30–9:00" und
+// "07:30 - 09:00 Uhr" als dasselbe Zeitfenster erkannt werden.
+function normalizeTimeLabel(label) {
+  return String(label || "")
+    .toLowerCase()
+    .replace(/uhr/g, "")
+    .replace(/\s+/g, "")
+    .replace(/[.,]/g, ":")
+    .replace(/[–—‐−]/g, "-")
+    .replace(/(^|-)0(\d)/g, "$1$2");
+}
+
+// Gruppiert die Tages-Paddocks nach Zeitfenster: pro Zeit genau eine Gruppe,
+// darin alle Paddocks nach Nummer sortiert (1, 2, 3, 4, 5 …).
+function groupDayPaddocksByTime(dayPaddocks) {
+  const groups = new Map();
+  dayPaddocks.forEach((dp) => {
+    const key = normalizeTimeLabel(dp.time_label);
+    const order = dp.time_order ?? 9999;
+    if (!groups.has(key)) {
+      groups.set(key, { label: dp.time_label, timeOrder: order, paddocks: [] });
+    }
+    const g = groups.get(key);
+    if (order < g.timeOrder) {
+      g.timeOrder = order;
+      g.label = dp.time_label;
+    }
+    g.paddocks.push(dp);
+  });
+  const list = [...groups.values()];
+  list.sort((a, b) => a.timeOrder - b.timeOrder);
+  list.forEach((g) =>
+    g.paddocks.sort((a, b) => (Number(a.paddock_number) || 0) - (Number(b.paddock_number) || 0))
+  );
+  return list;
+}
+
+function sortDayPaddocks(dayPaddocks) {
+  return groupDayPaddocksByTime(dayPaddocks).flatMap((g) => g.paddocks);
+}
+
 export default function App() {
   const [paddocks, setPaddocks] = useState([]);
   const [horses, setHorses] = useState([]);
@@ -57,7 +98,7 @@ export default function App() {
       setHorses(h || []);
       setAdminPinValue(s?.admin_pin || null);
       setMode(s?.mode || "weide");
-      setDayPaddocks(dp || []);
+      setDayPaddocks(sortDayPaddocks(dp || []));
       setError(null);
     }
     setLoading(false);
@@ -512,15 +553,9 @@ function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment }) {
     horsesByDayPaddock[h.day_paddock_id][h.day_paddock_slot] = h;
   });
 
-  let lastTimeLabel = null;
-  const timeGroups = [];
-  dayPaddocks.forEach((dp) => {
-    if (dp.time_label !== lastTimeLabel) {
-      timeGroups.push({ title: dp.time_label, paddocks: [] });
-      lastTimeLabel = dp.time_label;
-    }
-    timeGroups[timeGroups.length - 1].paddocks.push(dp);
-  });
+  // Pro Zeitfenster genau ein Block mit allen Paddocks (1, 2, 3, 4, 5 …),
+  // auch wenn Paddocks später hinzugefügt wurden.
+  const timeGroups = groupDayPaddocksByTime(dayPaddocks).map((g) => ({ title: g.label, paddocks: g.paddocks }));
 
   return (
     <>
@@ -1113,11 +1148,14 @@ function AdminPanel({
 
   async function addDayPaddock() {
     if (!newTimeLabel.trim() || !newPaddockNumber) return;
-    const existingForTime = dayPaddocks.filter((d) => d.time_label === newTimeLabel.trim());
+    // Gleiches Zeitfenster erkennen, auch bei anderer Schreibweise
+    // (Punkt/Doppelpunkt, kurzer/langer Strich, Leerzeichen).
+    const key = normalizeTimeLabel(newTimeLabel);
+    const existingForTime = dayPaddocks.filter((d) => normalizeTimeLabel(d.time_label) === key);
     const timeOrder = existingForTime[0]?.time_order ?? dayPaddocks.reduce((m, d) => Math.max(m, d.time_order), 0) + 1;
     const paddockOrder = existingForTime.reduce((m, d) => Math.max(m, d.paddock_order), 0) + 1;
     const { error: err } = await supabase.from("day_paddocks").insert({
-      time_label: newTimeLabel.trim(),
+      time_label: existingForTime[0]?.time_label ?? newTimeLabel.trim(),
       time_order: timeOrder,
       paddock_number: Number(newPaddockNumber),
       paddock_order: paddockOrder,
@@ -1203,17 +1241,7 @@ function AdminPanel({
   }
 
   // Paddocks nach Zeitfenster gruppiert, für die Dropdown-Optgroups.
-  const dayPaddockGroups = [];
-  {
-    let lastLabel = null;
-    dayPaddocks.forEach((dp) => {
-      if (dp.time_label !== lastLabel) {
-        dayPaddockGroups.push({ label: dp.time_label, items: [] });
-        lastLabel = dp.time_label;
-      }
-      dayPaddockGroups[dayPaddockGroups.length - 1].items.push(dp);
-    });
-  }
+  const dayPaddockGroups = groupDayPaddocksByTime(dayPaddocks).map((g) => ({ label: g.label, items: g.paddocks }));
 
   async function addPaddock() {
     if (!newNumber.trim()) return;
