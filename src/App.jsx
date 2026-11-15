@@ -34,6 +34,13 @@ function normalizeTimeLabel(label) {
     .replace(/(^|-)0(\d)/g, "$1$2");
 }
 
+// Anzeigename eines Paddocks: Nummer 5 ist der Longierzirkel.
+// Weitere Sondernamen können hier ergänzt werden.
+const PADDOCK_NAMES = { 5: "Longierzirkel" };
+function paddockName(number) {
+  return PADDOCK_NAMES[Number(number)] || `Paddock ${number}`;
+}
+
 // Gruppiert die Tages-Paddocks nach Zeitfenster: pro Zeit genau eine Gruppe,
 // darin alle Paddocks nach Nummer sortiert (1, 2, 3, 4, 5 …).
 function groupDayPaddocksByTime(dayPaddocks) {
@@ -589,7 +596,7 @@ function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment }) {
                 <div style={styles.timeHeading}>{tg.title}</div>
                 {tg.paddocks.map((dp) => (
                   <div key={dp.id} style={styles.dayPaddockBox}>
-                    <div style={styles.dayPaddockLabel}>Paddock {dp.paddock_number}</div>
+                    <div style={styles.dayPaddockLabel}>{paddockName(dp.paddock_number)}</div>
                     <div style={styles.slotsWrap}>
                       {Array.from({ length: dp.capacity }, (_, i) => {
                         const h = (horsesByDayPaddock[dp.id] || {})[i];
@@ -810,7 +817,7 @@ function DetailModal({
               const free = freeSlotInDayPaddock(dp.id, null) !== null;
               return (
                 <option key={dp.id} value={dp.id} disabled={!free}>
-                  {dp.time_label} · Paddock {dp.paddock_number} {!free ? "(voll)" : ""}
+                  {dp.time_label} · {paddockName(dp.paddock_number)} {!free ? "(voll)" : ""}
                 </option>
               );
             })}
@@ -857,7 +864,7 @@ function DetailModal({
                 <strong>
                   {(() => {
                     const dp = dayPaddocks.find((d) => d.id === horse.day_paddock_id);
-                    return dp ? `${dp.time_label} · Paddock ${dp.paddock_number}` : "zugewiesen";
+                    return dp ? `${dp.time_label} · ${paddockName(dp.paddock_number)}` : "zugewiesen";
                   })()}
                 </strong>
               </>
@@ -934,7 +941,7 @@ function DetailModal({
                         <div style={{ ...styles.modalInput, flex: 1, background: "#EFEAE0" }}>
                           {(() => {
                             const dp = dayPaddocks.find((d) => d.id === horse.day_paddock_id);
-                            return dp ? `${dp.time_label} · Paddock ${dp.paddock_number}` : "zugewiesen";
+                            return dp ? `${dp.time_label} · ${paddockName(dp.paddock_number)}` : "zugewiesen";
                           })()}
                         </div>
                         <button style={styles.modalSecondaryBtn} onClick={() => onSetDayPaddock(horse.id, null)}>
@@ -978,7 +985,7 @@ function DetailModal({
                           const free = freeSlotInDayPaddock(dp.id, horse.id) !== null;
                           return (
                             <option key={dp.id} value={dp.id} disabled={!free}>
-                              {dp.time_label} · Paddock {dp.paddock_number} {!free ? "(voll)" : ""}
+                              {dp.time_label} · {paddockName(dp.paddock_number)} {!free ? "(voll)" : ""}
                             </option>
                           );
                         })}
@@ -1353,7 +1360,7 @@ function AdminPanel({
                       const free = freeSlotInDayPaddockLocal(dp.id, h.id) !== null;
                       return (
                         <option key={dp.id} value={dp.id} disabled={!free && !isCurrent}>
-                          Paddock {dp.paddock_number} {!free && !isCurrent ? "(voll)" : ""}
+                          {paddockName(dp.paddock_number)} {!free && !isCurrent ? "(voll)" : ""}
                         </option>
                       );
                     })}
