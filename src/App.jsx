@@ -476,8 +476,8 @@ export default function App() {
         </div>
       )}
 
-      {mode === "fuehranlage" && !loading && (
-        <div style={styles.modeBanner}>🌀 Führanlagenbetrieb aktiv – Weide-Status bleibt im Hintergrund erhalten</div>
+      {!loading && (
+        <div style={styles.modeBanner}>{mode === "fuehranlage" ? "🌀 Führanlagenbetrieb" : "🌿 Weidebetrieb"}</div>
       )}
 
       {mode === "fuehranlage" && !loading && (
