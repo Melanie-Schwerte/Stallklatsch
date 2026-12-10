@@ -72,6 +72,16 @@ function dayPaddockText(dayPaddocks, id) {
   return dp ? `${dp.time_label} · ${paddockName(dp.paddock_number)}` : "Paddock";
 }
 
+// Erster unbelegter Platz in einem Paddock, oder null wenn voll.
+function firstFreeSlot(dp, horses, excludeHorseId) {
+  const others = horses.filter((h) => h.day_paddock_id === dp.id && h.id !== excludeHorseId);
+  if (others.length >= dp.capacity) return null;
+  const used = new Set(others.map((h) => h.day_paddock_slot));
+  let slot = 0;
+  while (used.has(slot)) slot += 1;
+  return slot;
+}
+
 function sortDayPaddocks(dayPaddocks) {
   return groupDayPaddocksByTime(dayPaddocks).flatMap((g) => g.paddocks);
 }
@@ -234,8 +244,7 @@ export default function App() {
   function freeSlotInDayPaddock(dayPaddockId, excludeHorseId) {
     const dp = dayPaddocks.find((d) => d.id === dayPaddockId);
     if (!dp) return null;
-    const occupied = horses.filter((h) => h.day_paddock_id === dayPaddockId && h.id !== excludeHorseId).length;
-    return occupied < dp.capacity ? occupied : null;
+    return firstFreeSlot(dp, horses, excludeHorseId);
   }
 
   async function setHorseDayPaddock(id, dayPaddockId) {
@@ -647,7 +656,13 @@ function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment, rain
   const horsesByDayPaddock = {};
   paddockHorses.forEach((h) => {
     if (!horsesByDayPaddock[h.day_paddock_id]) horsesByDayPaddock[h.day_paddock_id] = {};
-    horsesByDayPaddock[h.day_paddock_id][h.day_paddock_slot] = h;
+    const slots = horsesByDayPaddock[h.day_paddock_id];
+    let slot = h.day_paddock_slot || 0;
+    if (slots[slot]) {
+      slot = 0;
+      while (slots[slot]) slot += 1;
+    }
+    slots[slot] = h;
   });
 
   // Pro Zeitfenster genau ein Block mit allen Paddocks (1, 2, 3, 4, 5 …),
@@ -694,7 +709,7 @@ function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment, rain
                   <div key={dp.id} style={styles.dayPaddockBox}>
                     <div style={styles.dayPaddockLabel}>{paddockName(dp.paddock_number)}</div>
                     <div style={styles.slotsWrap}>
-                      {Array.from({ length: dp.capacity }, (_, i) => {
+                      {Array.from({ length: Math.max(dp.capacity, ...Object.keys(horsesByDayPaddock[dp.id] || {}).map((k) => Number(k) + 1)) }, (_, i) => {
                         const h = (horsesByDayPaddock[dp.id] || {})[i];
                         if (h && movedByRain(h)) {
                           return (
@@ -1350,8 +1365,7 @@ function AdminPanel({
   function freeSlotInDayPaddockLocal(dayPaddockId, excludeHorseId) {
     const dp = dayPaddocks.find((d) => d.id === dayPaddockId);
     if (!dp) return null;
-    const occupied = horses.filter((h) => h.day_paddock_id === dayPaddockId && h.id !== excludeHorseId).length;
-    return occupied < dp.capacity ? occupied : null;
+    return firstFreeSlot(dp, horses, excludeHorseId);
   }
 
   // Schnellzuordnung direkt aus der Liste: "Führanlage" oder ein konkreter
