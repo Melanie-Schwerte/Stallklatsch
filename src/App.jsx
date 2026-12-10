@@ -66,6 +66,12 @@ function groupDayPaddocksByTime(dayPaddocks) {
   return list;
 }
 
+// "11:00 · Paddock 2" für eine Paddock-Zuordnung.
+function dayPaddockText(dayPaddocks, id) {
+  const dp = dayPaddocks.find((d) => d.id === id);
+  return dp ? `${dp.time_label} · ${paddockName(dp.paddock_number)}` : "Paddock";
+}
+
 function sortDayPaddocks(dayPaddocks) {
   return groupDayPaddocksByTime(dayPaddocks).flatMap((g) => g.paddocks);
 }
@@ -89,6 +95,11 @@ export default function App() {
   const [selected, setSelected] = useState(null); // { horseId } oder { newForPaddock, slot }
   const [unlockedIds, setUnlockedIds] = useState(() => new Set());
   const [mode, setMode] = useState("weide"); // 'weide' | 'fuehranlage'
+  const [rainDay, setRainDay] = useState(false);
+  const [dutyPinValue, setDutyPinValue] = useState(null); // aus app_settings geladen
+  const [showRainLogin, setShowRainLogin] = useState(false);
+  const [dutyPinDraft, setDutyPinDraft] = useState("");
+  const [dutyError, setDutyError] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -105,6 +116,8 @@ export default function App() {
       setHorses(h || []);
       setAdminPinValue(s?.admin_pin || null);
       setMode(s?.mode || "weide");
+      setRainDay(s?.rain_day === true);
+      setDutyPinValue(s?.duty_pin || null);
       setDayPaddocks(sortDayPaddocks(dp || []));
       setError(null);
     }
@@ -151,6 +164,46 @@ export default function App() {
     } else {
       setAdminError("Admin-Code stimmt nicht.");
     }
+  }
+
+  // Regentag umschalten. Ändert keine Einteilung, nur die Anzeige.
+  async function saveRainDay(active) {
+    const { error: err } = await supabase.from("app_settings").update({ rain_day: active }).eq("id", 1);
+    if (err) {
+      setError("Regentag ändern fehlgeschlagen: " + err.message);
+      return;
+    }
+    setRainDay(active);
+    setShowRainLogin(false);
+    setDutyPinDraft("");
+    setDutyError(null);
+  }
+
+  // Dienst: braucht den Dienst-Code. Admin schaltet ohne Code.
+  function onRainButton() {
+    if (adminUnlocked) {
+      saveRainDay(!rainDay);
+      return;
+    }
+    setDutyError(null);
+    setDutyPinDraft("");
+    setShowRainLogin((v) => !v);
+  }
+
+  function tryRainSwitch() {
+    if (!dutyPinValue) {
+      setDutyError("Es ist noch kein Dienst-Code festgelegt (Admin-Bereich).");
+    } else if (dutyPinDraft.trim() === dutyPinValue) {
+      saveRainDay(!rainDay);
+    } else {
+      setDutyError("Dienst-Code stimmt nicht.");
+    }
+  }
+
+  async function setRainFlag(id, value) {
+    setHorses((prev) => prev.map((h) => (h.id === id ? { ...h, rain_to_fuehranlage: value } : h)));
+    const { error: err } = await supabase.from("horses").update({ rain_to_fuehranlage: value }).eq("id", id);
+    if (err) setError("Speichern fehlgeschlagen: " + err.message);
   }
 
   async function setStatus(id, status) {
@@ -418,12 +471,41 @@ export default function App() {
         <div style={styles.modeBanner}>🌀 Führanlagenbetrieb aktiv – Weide-Status bleibt im Hintergrund erhalten</div>
       )}
 
+      {mode === "fuehranlage" && !loading && (
+        <>
+          {rainDay && (
+            <div style={styles.rainBanner}>🌧 Regentag – markierte Paddockpferde gehen in die Führanlage</div>
+          )}
+          <button style={rainDay ? styles.rainBtnActive : styles.rainBtn} onClick={onRainButton}>
+            {rainDay ? "☀️ Regentag beenden" : "🌧 Auf Regentag umstellen"}
+          </button>
+          {showRainLogin && !adminUnlocked && (
+            <div style={styles.adminLoginBox}>
+              <input
+                style={styles.pinInput}
+                type="password"
+                placeholder="Dienst-Code"
+                value={dutyPinDraft}
+                onChange={(e) => setDutyPinDraft(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && tryRainSwitch()}
+              />
+              <button style={styles.unlockBtn} onClick={tryRainSwitch}>
+                {rainDay ? "Beenden" : "Umstellen"}
+              </button>
+              {dutyError && <div style={styles.pinError}>{dutyError}</div>}
+            </div>
+          )}
+        </>
+      )}
+
       {adminUnlocked && showAdminPanel && (
         <AdminPanel
           paddocks={paddocks}
           horses={horses}
           dayPaddocks={dayPaddocks}
           adminPinValue={adminPinValue}
+          dutyPinValue={dutyPinValue}
+          onSetRainFlag={setRainFlag}
           mode={mode}
           onReload={load}
           setError={setError}
@@ -492,6 +574,7 @@ export default function App() {
 
       {!loading && mode === "fuehranlage" && (
         <FuehranlageView
+          rainDay={rainDay}
           horses={horses}
           dayPaddocks={dayPaddocks}
           onCellClick={(id) => setSelected({ horseId: id })}
@@ -517,6 +600,8 @@ export default function App() {
           onSetDayStatus={setDayStatus}
           onSetFuehranlageActive={setFuehranlageActive}
           onSetDayPaddock={setHorseDayPaddock}
+          rainDay={rainDay}
+          onSetRainFlag={setRainFlag}
           onSaveComment={saveComment}
           onSaveFuehranlageComment={saveFuehranlageComment}
           onMoveHorse={moveHorse}
@@ -534,7 +619,7 @@ export default function App() {
   );
 }
 
-function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment }) {
+function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment, rainDay }) {
   const activeHorses = horses.filter((h) => h.fuehranlage_active !== false);
   const sorted = [...activeHorses].sort((a, b) => {
     const ao = a.fuehranlage_order ?? 9999;
@@ -543,7 +628,12 @@ function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment }) {
     return a.name.localeCompare(b.name, "de");
   });
 
-  const jaHorses = sorted.filter((h) => h.fuehranlage_status === "ja" && !h.day_paddock_id);
+  // Regentag: markierte Paddockpferde (mit "ja") stehen nach der normalen
+  // Reihenfolge in der Führanlage. Ihr Paddockplatz bleibt gespeichert.
+  const movedByRain = (h) =>
+    rainDay && !!h.day_paddock_id && h.rain_to_fuehranlage === true && h.fuehranlage_status === "ja";
+
+  const jaHorses = sorted.filter((h) => h.fuehranlage_status === "ja" && (!h.day_paddock_id || movedByRain(h)));
   const paddockHorses = sorted.filter((h) => h.day_paddock_id);
   const neitherHorses = sorted.filter((h) => h.fuehranlage_status !== "ja" && !h.day_paddock_id);
 
@@ -568,7 +658,7 @@ function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment }) {
     <>
       <div style={styles.filterBar}>
         <span style={{ ...styles.chip, borderColor: "#4F7A3A", color: "#B7DFA3" }}>Führanlage · {jaHorses.length}</span>
-        <span style={{ ...styles.chip, borderColor: "#5B7FB5", color: "#B7CCE9" }}>Paddock · {paddockHorses.length}</span>
+        <span style={{ ...styles.chip, borderColor: "#5B7FB5", color: "#B7CCE9" }}>Paddock · {paddockHorses.filter((h) => !movedByRain(h)).length}</span>
         <span style={{ ...styles.chip, borderColor: "#A5453D", color: "#E9B9B4" }}>
           Nicht eingeteilt · {neitherHorses.length}
         </span>
@@ -582,7 +672,13 @@ function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment }) {
           <div key={gi} style={styles.paddockBox}>
             <div style={styles.slotsWrap}>
               {group.map((h) => (
-                <FuehranlageCell key={h.id} horse={h} onClick={() => onCellClick(h.id)} onSaveComment={onSaveComment} />
+                <FuehranlageCell
+                  key={h.id}
+                  horse={h}
+                  rainFrom={movedByRain(h) ? dayPaddockText(dayPaddocks, h.day_paddock_id) : null}
+                  onClick={() => onCellClick(h.id)}
+                  onSaveComment={onSaveComment}
+                />
               ))}
             </div>
           </div>
@@ -600,6 +696,13 @@ function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment }) {
                     <div style={styles.slotsWrap}>
                       {Array.from({ length: dp.capacity }, (_, i) => {
                         const h = (horsesByDayPaddock[dp.id] || {})[i];
+                        if (h && movedByRain(h)) {
+                          return (
+                            <button key={h.id} style={styles.rainPlaceholder} onClick={() => onCellClick(h.id)}>
+                              🌧 {h.name} – heute Führanlage
+                            </button>
+                          );
+                        }
                         return h ? (
                           <FuehranlageCell
                             key={h.id}
@@ -639,12 +742,16 @@ function FuehranlageView({ horses, dayPaddocks, onCellClick, onSaveComment }) {
   );
 }
 
-function FuehranlageCell({ horse, onClick, onSaveComment, isPaddock }) {
+function FuehranlageCell({ horse, onClick, onSaveComment, isPaddock, rainFrom }) {
   const ja = horse.fuehranlage_status === "ja";
   const bg = ja ? "#B7DFA3" : "#E9B9B4";
   const border = ja ? "#4F7A3A" : "#A5453D";
   const textColor = ja ? "#2C4620" : "#6E241E";
-  const label = isPaddock ? (ja ? "Paddock ja" : "Paddock nein") : ja ? "Führanlage ja" : "Führanlage nein";
+  const label = rainFrom
+    ? `🌧 Führanlage statt ${rainFrom}`
+    : isPaddock
+    ? ja ? "Paddock ja" : "Paddock nein"
+    : ja ? "Führanlage ja" : "Führanlage nein";
   return (
     <div style={{ ...styles.fuehranlageCell, background: bg, borderColor: border }}>
       <button className="cell" onClick={onClick} style={styles.fuehranlageClickArea}>
@@ -734,6 +841,8 @@ function DetailModal({
   onSetDayStatus,
   onSetFuehranlageActive,
   onSetDayPaddock,
+  rainDay,
+  onSetRainFlag,
   onSaveComment,
   onSaveFuehranlageComment,
   onMoveHorse,
@@ -999,13 +1108,27 @@ function DetailModal({
                     </div>
                   )}
 
+                  <label style={styles.checkRow}>
+                    <input
+                      type="checkbox"
+                      checked={horse.rain_to_fuehranlage === true}
+                      onChange={(e) => onSetRainFlag(horse.id, e.target.checked)}
+                    />
+                    🌧 Bei Regen in die Führanlage (statt Paddock)
+                  </label>
+
                   <div style={styles.modalTimestamp}>
                     Weide-Status bleibt im Hintergrund erhalten ({STATUS[horse.status].label}).
                   </div>
                 </>
               ) : (
                 <>
-                  <label style={styles.modalLabel}>{horse.day_paddock_id ? "Paddock heute" : "Führanlage heute"}</label>
+                  <label style={styles.modalLabel}>{!horse.day_paddock_id
+                      ? "Führanlage heute"
+                      : rainDay && horse.rain_to_fuehranlage
+                      ? "Heute (Regentag: Führanlage)"
+                      : "Paddock heute"}
+                  </label>
                   <div style={styles.statusGrid}>
                     <button
                       onClick={() => onSetDayStatus(horse.id, "ja")}
@@ -1132,6 +1255,8 @@ function AdminPanel({
   horses,
   dayPaddocks,
   adminPinValue,
+  dutyPinValue,
+  onSetRainFlag,
   mode,
   onReload,
   setError,
@@ -1145,6 +1270,7 @@ function AdminPanel({
   const [newColumn, setNewColumn] = useState("left");
   const [newAdminPin, setNewAdminPin] = useState(adminPinValue || "");
   const [newTimeLabel, setNewTimeLabel] = useState("");
+  const [newDutyPin, setNewDutyPin] = useState(dutyPinValue || "");
   const [newPaddockNumber, setNewPaddockNumber] = useState("");
 
   async function setGlobalMode(newMode) {
@@ -1277,6 +1403,15 @@ function AdminPanel({
     onReload();
   }
 
+  async function saveDutyPin() {
+    const { error: err } = await supabase
+      .from("app_settings")
+      .update({ duty_pin: newDutyPin.trim() || null })
+      .eq("id", 1);
+    if (err) setError("Dienst-Code ändern fehlgeschlagen: " + err.message);
+    onReload();
+  }
+
   async function saveAdminPin() {
     if (!newAdminPin.trim()) return;
     const { error: err } = await supabase.from("app_settings").update({ admin_pin: newAdminPin.trim() }).eq("id", 1);
@@ -1301,12 +1436,13 @@ function AdminPanel({
           🌀 Führanlagenbetrieb
         </button>
       </div>
-      <div style={styles.adminHint}>Gilt sofort für alle – bei Regen einfach umschalten.</div>
+      <div style={styles.adminHint}>Gilt sofort für alle – schaltet zwischen Weide- und Führanlagenbetrieb um.</div>
 
       <div style={styles.adminPanelTitle}>Führanlagen-Reihenfolge</div>
       <div style={styles.adminHint}>
         Zahl = Zielposition (Enter zum Bestätigen) – die Liste rutscht automatisch nach. Nach jeweils 4
-        Pferden eine Trennlinie (= eine Runde).
+        Pferden eine Trennlinie (= eine Runde). 🌧 antippen = bei Regen in die Führanlage statt auf den
+        Paddock (blau = an).
       </div>
       <button style={{ ...styles.modalSecondaryBtn, marginBottom: 8 }} onClick={onAddNewHorse}>
         + Neues Pferd eintragen
@@ -1347,6 +1483,7 @@ function AdminPanel({
               <span style={styles.adminOrderLabel}>
                 {h.name} ({h.owner})
               </span>
+              <div style={styles.orderControls}>
               <select
                 style={{ ...styles.adminMiniInput, width: 128 }}
                 value={h.day_paddock_id || "fuehranlage"}
@@ -1367,12 +1504,21 @@ function AdminPanel({
                   </optgroup>
                 ))}
               </select>
+              <button
+                style={h.rain_to_fuehranlage ? styles.rainToggleOn : styles.rainToggleOff}
+                title="Bei Regen in die Führanlage"
+                aria-pressed={h.rain_to_fuehranlage === true}
+                onClick={() => onSetRainFlag(h.id, !h.rain_to_fuehranlage)}
+              >
+                🌧
+              </button>
               <button style={styles.adminDeleteBtn} title="Aus Führanlagen-Liste entfernen (parken)" onClick={() => setFuehranlageActive(h.id, false)}>
                 📥
               </button>
               <button style={styles.adminDeleteBtn} title="Pferd komplett löschen" onClick={() => onDeleteHorseFully(h.id)}>
                 🗑
               </button>
+              </div>
             </div>
             {(i + 1) % 4 === 0 && i !== sortedForOrder.length - 1 && <div style={styles.orderDivider} />}
           </div>
@@ -1512,6 +1658,14 @@ function AdminPanel({
         </button>
       </div>
 
+      <div style={styles.adminPanelTitle}>Dienst-Code (für den Regentag)</div>
+      <div style={styles.adminAddRow}>
+        <input style={styles.adminMiniInput} value={newDutyPin} onChange={(e) => setNewDutyPin(e.target.value)} />
+        <button style={styles.modalSecondaryBtn} onClick={saveDutyPin}>
+          Speichern
+        </button>
+      </div>
+
       <div style={styles.adminPanelTitle}>Admin-Code ändern</div>
       <div style={styles.adminAddRow}>
         <input style={styles.adminMiniInput} value={newAdminPin} onChange={(e) => setNewAdminPin(e.target.value)} />
@@ -1524,6 +1678,13 @@ function AdminPanel({
 }
 
 const styles = {
+  rainBanner: { background: "#2F4560", border: "1px solid #5B7FB5", color: "#DCE8F8", borderRadius: 8, padding: "8px 10px", fontSize: 12, marginTop: 8 },
+  rainBtn: { width: "100%", marginTop: 8, padding: "10px", borderRadius: 10, border: "1px solid #5B7FB5", background: "transparent", color: "#B7CCE9", fontSize: 13, fontWeight: 700 },
+  rainBtnActive: { width: "100%", marginTop: 8, padding: "10px", borderRadius: 10, border: "1px solid #5B7FB5", background: "#5B7FB5", color: "#fff", fontSize: 13, fontWeight: 700 },
+  rainPlaceholder: { width: "100%", padding: "10px", borderRadius: 8, border: "1px dashed #5B7FB5", background: "transparent", color: "#B7CCE9", fontSize: 12, textAlign: "left" },
+  rainToggleOn: { background: "#5B7FB5", border: "1px solid #5B7FB5", borderRadius: 6, padding: "4px 6px" },
+  rainToggleOff: { background: "transparent", border: "1px solid #3E4F41", borderRadius: 6, padding: "4px 6px", opacity: 0.45 },
+  checkRow: { display: "flex", alignItems: "center", gap: 8, marginTop: 12, fontSize: 13 },
   page: {
     minHeight: "100vh",
     background: "#26332A",
@@ -1742,7 +1903,8 @@ const styles = {
   },
   adminDeleteBtn: { background: "none", border: "none", color: "#C97A7A", fontSize: 13, padding: 4 },
   adminAddRow: { display: "flex", gap: 6, marginTop: 8, alignItems: "center" },
-  adminOrderRow: { display: "flex", gap: 8, alignItems: "center", padding: "4px 0" },
+  adminOrderRow: { display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", padding: "4px 0" },
+  orderControls: { display: "flex", gap: 8, alignItems: "center", marginLeft: "auto" },
   orderNumberInput: {
     width: 40,
     padding: "6px 4px",
@@ -1776,7 +1938,7 @@ const styles = {
     lineHeight: 1,
     padding: 0,
   },
-  adminOrderLabel: { fontSize: 12, flex: 1 },
+  adminOrderLabel: { fontSize: 12, flex: "1 1 90px" },
   orderDivider: { borderTop: "1px dashed #4A5D4D", margin: "6px 0" },
 
   modalOverlay: {
